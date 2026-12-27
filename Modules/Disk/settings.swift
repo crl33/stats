@@ -28,6 +28,11 @@ You can use a combination of any of the variables.
 <li><b>$capacity.total</b>: <small>Total space of active drive.</small></li>
 <li><b>$percentage.free</b>: <small>Free space (percentage) of active drive.</small></li>
 <li><b>$percentage.used</b>: <small>Used space (percentage) of active drive.</small></li>
+<li><b>$endurance.read</b>: <small>Startup NVMe host reads today.</small></li>
+<li><b>$endurance.written</b>: <small>Startup NVMe host writes today.</small></li>
+<li><b>$endurance.budget</b>: <small>Daily host write budget.</small></li>
+<li><b>$endurance.percent</b>: <small>Today's share of the write budget.</small></li>
+<li>Example: ↓ $endurance.read ↑ $endurance.written ($endurance.percent)</li>
 </ul>
 """
 
@@ -144,6 +149,14 @@ internal class Settings: NSStackView, Settings_v, NSTextFieldDelegate {
             ))
         ]))
         
+        self.addArrangedSubview(PreferencesSection(title: "SSD endurance", [
+            PreferencesRow("Daily write budget", component: self.selectView(
+                action: #selector(self.changeEnduranceBudget),
+                items: [25, 50, 75, 100, 150, 200, 250, 500, 1000].map { KeyValue_t(key: "\($0)", value: "\($0) GB") },
+                selected: "\(EnduranceMonitor.budgetGB)"
+            ))
+        ]))
+
         if widgets.contains(where: { $0 == .text }) {
             let textField = self.inputField(id: "text", value: self.textValue, placeholder: localizedString("This will be visible in the text widget"))
             self.addArrangedSubview(PreferencesSection([
@@ -187,6 +200,12 @@ internal class Settings: NSStackView, Settings_v, NSTextFieldDelegate {
         return field
     }
     
+    @objc private func changeEnduranceBudget(_ sender: NSMenuItem) {
+        guard let key = sender.representedObject as? String, let value = Int(key), value > 0 else { return }
+        Store.shared.set(key: EnduranceMonitor.budgetKey, value: value)
+        self.callback()
+    }
+
     @objc private func changeNumberOfProcesses(_ sender: NSMenuItem) {
         if let value = Int(sender.title) {
             self.numberOfProcesses = value
