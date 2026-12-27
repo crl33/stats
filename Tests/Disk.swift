@@ -83,3 +83,62 @@ class DiskTests: XCTestCase {
         XCTAssertEqual(decoded.BSDName, "disk10s1")
     }
 }
+
+
+final class EnduranceTests: XCTestCase {
+    private var calendar: Calendar {
+        var value = Calendar(identifier: .gregorian)
+        value.timeZone = TimeZone(secondsFromGMT: 0)!
+        return value
+    }
+
+    private func date(_ day: Int, _ hour: Int = 12, _ minute: Int = 0) -> Date {
+        calendar.date(from: DateComponents(year: 2026, month: 1, day: day, hour: hour, minute: minute))!
+    }
+
+    func testBaselineAndExactSameDayDelta() {
+        var ledger = EnduranceLedger()
+        XCTAssertTrue(ledger.observe(identity: "drive", read: 100, written: 100, at: date(1), calendar: calendar))
+        XCTAssertTrue(ledger.observe(identity: "drive", read: 130, written: 150, at: date(1, 13), calendar: calendar))
+        XCTAssertEqual(ledger.days["2026-01-01"], EnduranceDay(read: 30, written: 50, partial: true))
+    }
+
+    func testShortMidnightSplitConservesCounters() {
+        var ledger = EnduranceLedger()
+        ledger.observe(identity: "drive", read: 100, written: 100, at: date(1, 23, 59), calendar: calendar)
+        ledger.observe(identity: "drive", read: 160, written: 200, at: date(2, 0, 1), calendar: calendar)
+        XCTAssertEqual(ledger.days["2026-01-01"]?.written, 50)
+        XCTAssertEqual(ledger.days["2026-01-02"]?.written, 50)
+        XCTAssertEqual(ledger.days["2026-01-02"]?.read, 30)
+        XCTAssertEqual(ledger.unassigned.written, 0)
+    }
+
+    func testLongCrossDayGapIsNotFabricated() {
+        var ledger = EnduranceLedger()
+        ledger.observe(identity: "drive", read: 100, written: 100, at: date(1), calendar: calendar)
+        ledger.observe(identity: "drive", read: 200, written: 400, at: date(3), calendar: calendar)
+        XCTAssertEqual(ledger.unassigned.written, 300)
+        XCTAssertNil(ledger.days["2026-01-02"])
+        XCTAssertEqual(ledger.days["2026-01-03"]?.partial, true)
+    }
+
+    func testCounterResetAndDriveReplacement() {
+        var ledger = EnduranceLedger()
+        ledger.observe(identity: "a", read: 100, written: 100, at: date(1), calendar: calendar)
+        ledger.observe(identity: "a", read: 50, written: 50, at: date(1, 13), calendar: calendar)
+        ledger.observe(identity: "a", read: 55, written: 80, at: date(1, 14), calendar: calendar)
+        XCTAssertEqual(ledger.days["2026-01-01"]?.written, 30)
+        ledger.observe(identity: "b", read: 1_000, written: 1_500, at: date(1, 15), calendar: calendar)
+        XCTAssertEqual(ledger.days["2026-01-01"]?.written, 0)
+    }
+
+    func testPersistenceAndInvalidSamples() throws {
+        var ledger = EnduranceLedger()
+        ledger.observe(identity: "a", read: 100, written: 100, at: date(1), calendar: calendar)
+        XCTAssertFalse(ledger.observe(identity: "a", read: -1, written: 100, at: date(1, 13), calendar: calendar))
+        XCTAssertFalse(ledger.observe(identity: "a", read: Int64.max, written: 100, at: date(1, 13), calendar: calendar))
+        var restored = try JSONDecoder().decode(EnduranceLedger.self, from: JSONEncoder().encode(ledger))
+        XCTAssertTrue(restored.observe(identity: "a", read: 200, written: 300, at: date(1, 14), calendar: calendar))
+        XCTAssertEqual(restored.days["2026-01-01"]?.written, 200)
+    }
+}
