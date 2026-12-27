@@ -1103,21 +1103,22 @@ private final class EndurancePanel: NSView {
     private let budget = NSTextField(labelWithString: "")
     private let rolling = NSTextField(labelWithString: "")
     private let average = NSTextField(labelWithString: "")
+    private let projection = NSTextField(labelWithString: "")
     private let status = NSTextField(labelWithString: "")
     private let progress = NSProgressIndicator()
     private let history = EnduranceBars()
 
     init(width: CGFloat) {
-        let h: CGFloat = 175 + Constants.Popup.separatorHeight
+        let h: CGFloat = 195 + Constants.Popup.separatorHeight
         super.init(frame: NSRect(x: 0, y: 0, width: width, height: h))
         heightAnchor.constraint(equalToConstant: h).isActive = true
         let heading = NSTextField(labelWithString: "Startup SSD endurance")
         heading.font = .systemFont(ofSize: 11, weight: .semibold)
-        heading.frame = NSRect(x: 10, y: 175, width: width - 20, height: Constants.Popup.separatorHeight)
+        heading.frame = NSRect(x: 10, y: 195, width: width - 20, height: Constants.Popup.separatorHeight)
         heading.autoresizingMask = [.width]
         addSubview(heading)
         let margin: CGFloat = 10
-        for (field, y) in [(summary, 151.0), (budget, 131.0), (rolling, 98.0), (average, 79.0), (status, 3.0)] {
+        for (field, y) in [(summary, 171.0), (budget, 151.0), (rolling, 118.0), (average, 99.0), (projection, 79.0), (status, 3.0)] {
             field.frame = NSRect(x: margin, y: CGFloat(y), width: width - margin * 2, height: 18)
             field.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
             field.lineBreakMode = .byTruncatingTail
@@ -1126,7 +1127,7 @@ private final class EndurancePanel: NSView {
         }
         status.textColor = .secondaryLabelColor
         status.font = .systemFont(ofSize: 9)
-        progress.frame = NSRect(x: margin, y: 114, width: width - margin * 2, height: 10)
+        progress.frame = NSRect(x: margin, y: 134, width: width - margin * 2, height: 10)
         progress.style = .bar
         progress.isIndeterminate = false
         progress.minValue = 0
@@ -1159,9 +1160,16 @@ private final class EndurancePanel: NSView {
         }
         rolling.stringValue = "7d ↑ \(EnduranceMonitor.gb(ledger.total(7)))  ·  30d ↑ \(EnduranceMonitor.gb(ledger.total(30)))"
         if let mean = ledger.average(30) {
-            average.stringValue = String(format: "30d avg %.1f GB/day · %.1f TB/year", mean / 1e9, mean * 365 / 1e12)
+            if let day, mean > 0 {
+                let delta = (Double(day.written) / mean - 1) * 100
+                average.stringValue = String(format: "Avg %.1f GB/day · today %+.0f%%", mean / 1e9, delta)
+            } else {
+                average.stringValue = String(format: "30d avg %.1f GB/day", mean / 1e9)
+            }
+            projection.stringValue = String(format: "Annual pace %.1f TB writes", mean * 365 / 1e12)
         } else {
             average.stringValue = "30d average: awaiting complete days"
+            projection.stringValue = "Annual pace: awaiting complete days"
         }
         history.days = ledger.recent(7)
         history.budget = Double(target) * 1e9

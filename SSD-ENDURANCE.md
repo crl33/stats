@@ -4,9 +4,9 @@ This feature branch extends Stats 3.1.6 with a local NVMe host I/O budget. It us
 
 ## Use
 1. Build the branch in Xcode, run Stats, enable Disk and SMART.
-2. Open the Disk popup for today's reads and writes, daily budget, observed 7/30-day write totals, history chart, and a 30-day average/annual projection once full days are available.
+2. Open the Disk popup for today's reads and writes, daily budget, observed 7/30-day write totals, history chart, and a 30-day average, today’s percent difference from that average, and annual projection once full days are available.
 3. In Disk settings choose a daily write budget (default 100 GB). The budget label changes color at 75% and 100%.
-4. Enable the Disk Text widget and enter `↓ $endurance.read ↑ $endurance.written ($endurance.percent)`. Select the startup disk. The current live Speed widget and top processes remain available.
+4. Enable the Disk Text widget and enter `↓ $endurance.read ↑ $endurance.written ($endurance.percent)`. You can also use `$endurance.average` and `$endurance.delta` for comparison against complete observed days. Select the startup disk. The current live Speed widget and top processes remain available.
 
 The budget is a configurable operational anomaly indicator, not a manufacturer endurance rating. No notification or automatic shutdown is enabled. The existing live process list helps investigate activity but is not a historical per-process ledger; process counters are system-wide, not necessarily scoped to a particular drive.
 
@@ -21,7 +21,7 @@ The budget is a configurable operational anomaly indicator, not a manufacturer e
 - Changes in system time zone can affect calendar-day attribution. For the most consistent history, keep the system time zone stable.
 
 ## Development
-Open Stats.xcodeproj and use the Stats build scheme. The upstream minimum deployment target is macOS 12; verify an x86_64 build on Intel hardware before installation. Tests/Disk.swift adds deterministic tests for baseline, deltas, midnight conservation, unassigned gaps, replacement, persistence, and invalid samples. The upstream test scheme requires Xcode. Do not replace a working installation until the Intel build and SMART display have been verified. Disable upstream automatic updates if needed to keep a custom build.
+Open Stats.xcodeproj and use the Stats build scheme. The upstream minimum deployment target is macOS 12; verify an x86_64 build on Intel hardware before installation. Tests/Disk.swift adds deterministic tests for baseline, deltas, midnight conservation, unassigned gaps, replacement, persistence, and invalid samples. The upstream test scheme requires Xcode. The fork CI verifies x86_64 and publishes an unsigned development ZIP for inspection after a successful build (not a notarized release). Do not replace a working installation until the Intel build and SMART display have been verified. Disable upstream automatic updates if needed to keep a custom build.
 
 ## Follow-up
 Historical per-process attribution and user-configurable notifications remain follow-up features. Accurate attribution of short-lived jobs or per-drive I/O requires separate validation; the existing top processes view is live only.

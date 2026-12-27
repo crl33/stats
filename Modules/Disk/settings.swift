@@ -31,6 +31,8 @@ You can use a combination of any of the variables.
 <li><b>$endurance.read</b>: <small>Startup NVMe host reads today.</small></li>
 <li><b>$endurance.written</b>: <small>Startup NVMe host writes today.</small></li>
 <li><b>$endurance.budget</b>: <small>Daily host write budget.</small></li>
+<li><b>$endurance.average</b>: <small>Average writes per complete day in the previous 30 days.</small></li>
+<li><b>$endurance.delta</b>: <small>Today compared with that average.</small></li>
 <li><b>$endurance.percent</b>: <small>Today's share of the write budget.</small></li>
 <li>Example: ↓ $endurance.read ↑ $endurance.written ($endurance.percent)</li>
 </ul>

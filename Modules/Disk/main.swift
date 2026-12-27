@@ -358,6 +358,12 @@ public class Disk: Module {
                         case "read": replacement = EnduranceMonitor.gb(today.read)
                         case "written": replacement = EnduranceMonitor.gb(today.written)
                         case "budget": replacement = "\(EnduranceMonitor.budgetGB) GB"
+                        case "average":
+                            replacement = state.ledger.average(30).map { String(format: "%.1f GB", $0 / 1e9) } ?? "n/a"
+                        case "delta":
+                            if let mean = state.ledger.average(30), mean > 0 {
+                                replacement = String(format: "%+.0f%%", (Double(today.written) / mean - 1) * 100)
+                            } else { replacement = "n/a" }
                         case "percent": replacement = String(format: "%.0f%%", Double(today.written) / (Double(EnduranceMonitor.budgetGB) * 1_000_000_000) * 100)
                         default: return
                         }
