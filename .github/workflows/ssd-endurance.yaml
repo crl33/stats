@@ -1,0 +1,30 @@
+name: SSD endurance verification
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  intel-build:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build for Intel
+        run: |
+          xcodebuild -scheme Stats -destination 'generic/platform=macOS' -configuration Release -derivedDataPath build-intel ARCHS=x86_64 ONLY_ACTIVE_ARCH=NO CODE_SIGNING_ALLOWED=NO build
+          lipo -verify_arch x86_64 build-intel/Build/Products/Release/Stats.app/Contents/MacOS/Stats
+      - name: Package unsigned Intel development build
+        run: ditto -c -k --keepParent build-intel/Build/Products/Release/Stats.app Stats-Intel-unsigned.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Stats-Intel-unsigned
+          path: Stats-Intel-unsigned.zip
+  ledger-tests:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - name: Run endurance tests
+        run: xcodebuild -scheme Stats -destination 'platform=macOS' -configuration Debug CODE_SIGNING_ALLOWED=NO -only-testing:Tests/EnduranceTests test

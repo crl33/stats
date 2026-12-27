@@ -12,6 +12,9 @@ concurrency:
   group: build-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
 jobs:
   build:
     runs-on: macos-latest
@@ -29,5 +32,25 @@ jobs:
             echo "skip=true" >> "$GITHUB_OUTPUT"
           fi
 
-      - run: xcodebuild -scheme Stats -destination 'platform=macOS' -configuration Release archive CODE_SIGNING_ALLOWED=NO
+      - run: xcodebuild -scheme Stats -destination 'platform=macOS' -configuration Release archive -archivePath build/Stats.xcarchive CODE_SIGNING_ALLOWED=NO
         if: steps.release.outputs.skip != 'true'
+
+
+      - name: Run isolated endurance ledger tests
+        if: github.event_name == 'pull_request' && github.head_ref == 'feat/ssd-endurance'
+        run: python3 Kit/scripts/run-endurance-tests.py
+
+      - name: Verify and package universal development archive
+        if: github.event_name == 'pull_request' && github.head_ref == 'feat/ssd-endurance'
+        run: |
+          APP=build/Stats.xcarchive/Products/Applications/Stats.app
+          test -d "$APP"
+          lipo -verify_arch x86_64 arm64 "$APP/Contents/MacOS/Stats"
+          ditto -c -k --keepParent "$APP" Stats-universal-unsigned.zip
+
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'pull_request' && github.head_ref == 'feat/ssd-endurance'
+        with:
+          name: Stats-universal-unsigned
+          path: Stats-universal-unsigned.zip
+          if-no-files-found: error
