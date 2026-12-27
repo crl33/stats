@@ -348,6 +348,19 @@ public class Disk: Module {
                         case "free": replacement = DiskSize(d.free).getReadableMemory()
                         default: return
                         }
+                    case "$endurance":
+                        let state = EnduranceMonitor.shared.snapshot()
+                        guard d.root, state.current, let today = state.ledger.today() else {
+                            replacement = "n/a"
+                            break
+                        }
+                        switch pair.value {
+                        case "read": replacement = EnduranceMonitor.gb(today.read)
+                        case "written": replacement = EnduranceMonitor.gb(today.written)
+                        case "budget": replacement = "\(EnduranceMonitor.budgetGB) GB"
+                        case "percent": replacement = String(format: "%.0f%%", Double(today.written) / (Double(EnduranceMonitor.budgetGB) * 1_000_000_000) * 100)
+                        default: return
+                        }
                     case "$percentage":
                         var percentage: Int
                         if d.size == 0 {
@@ -409,10 +422,185 @@ public class Disk: Module {
     
     private func SMARTCallback(_ value: Disks) {
         guard self.enabled else { return }
+        EnduranceMonitor.shared.update(value)
         
         DispatchQueue.main.async(execute: {
             self.popupView.smartCallback(value)
         })
         self.previewView.smartCallback(value)
+    }
+}
+
+
+// MARK: - Startup SSD endurance (host I/O, not NAND writes)
+internal struct EnduranceDay: Codable, Equatable {
+    var read: Int64 = 0
+    var written: Int64 = 0
+    var partial: Bool = false
+}
+
+internal struct EnduranceLedger: Codable {
+    struct Sample: Codable {
+        let date: Date
+        let read: Int64
+        let written: Int64
+    }
+
+    var identity: String = ""
+    var last: Sample?
+    var days: [String: EnduranceDay] = [:]
+    var unassigned = EnduranceDay()
+
+    static func key(_ date: Date, calendar: Calendar = .current) -> String {
+        let c = calendar.dateComponents([.year, .month, .day], from: date)
+        return String(format: "%04d-%02d-%02d", c.year ?? 0, c.month ?? 0, c.day ?? 0)
+    }
+
+    static func sum(_ a: Int64, _ b: Int64) -> Int64 {
+        let (result, overflow) = a.addingReportingOverflow(b)
+        return overflow ? Int64.max : result
+    }
+
+    mutating func add(_ key: String, read: Int64, written: Int64, partial: Bool = false) {
+        var day = days[key] ?? EnduranceDay()
+        day.read = Self.sum(day.read, read)
+        day.written = Self.sum(day.written, written)
+        day.partial = day.partial || partial
+        days[key] = day
+    }
+
+    @discardableResult
+    mutating func observe(identity: String, read: Int64, written: Int64, at date: Date, calendar: Calendar = .current) -> Bool {
+        guard !identity.isEmpty, read > 0, written > 0, read < Int64.max, written < Int64.max else { return false }
+        if self.identity != identity {
+            self = EnduranceLedger()
+            self.identity = identity
+        }
+        let key = Self.key(date, calendar: calendar)
+        let next = Sample(date: date, read: read, written: written)
+        guard let previous = last else {
+            last = next
+            add(key, read: 0, written: 0, partial: true)
+            return true
+        }
+        guard date > previous.date else { return false }
+        last = next
+        let oldKey = Self.key(previous.date, calendar: calendar)
+        guard read >= previous.read, written >= previous.written else {
+            add(key, read: 0, written: 0, partial: true)
+            return true
+        }
+        let r = read - previous.read
+        let w = written - previous.written
+        if oldKey == key {
+            add(key, read: r, written: w)
+        } else if date.timeIntervalSince(previous.date) <= 300,
+                  calendar.isDate(previous.date, inSameDayAs: calendar.date(byAdding: .day, value: -1, to: date) ?? date) {
+            // Only estimate a midnight split for a short, adjacent-day sampling interval.
+            let fraction = max(0, min(1, calendar.startOfDay(for: date).timeIntervalSince(previous.date) / date.timeIntervalSince(previous.date)))
+            let beforeR = Int64(exactly: (Double(r) * fraction).rounded(.down)) ?? r
+            let beforeW = Int64(exactly: (Double(w) * fraction).rounded(.down)) ?? w
+            add(oldKey, read: beforeR, written: beforeW)
+            add(key, read: r - beforeR, written: w - beforeW)
+        } else {
+            // A long gap spanning midnight cannot be attributed to a particular day.
+            unassigned.read = Self.sum(unassigned.read, r)
+            unassigned.written = Self.sum(unassigned.written, w)
+            add(oldKey, read: 0, written: 0, partial: true)
+            add(key, read: 0, written: 0, partial: true)
+        }
+        if let cutoff = calendar.date(byAdding: .day, value: -365, to: date) {
+            let minimum = Self.key(cutoff, calendar: calendar)
+            days = days.filter { $0.key >= minimum }
+        }
+        return true
+    }
+
+    func today(at date: Date = Date()) -> EnduranceDay? {
+        days[Self.key(date)]
+    }
+
+    func recent(_ count: Int, at date: Date = Date(), calendar: Calendar = .current) -> [(String, EnduranceDay?)] {
+        (0..<count).reversed().compactMap { offset in
+            guard let day = calendar.date(byAdding: .day, value: -offset, to: date) else { return nil }
+            let key = Self.key(day, calendar: calendar)
+            return (key, days[key])
+        }
+    }
+
+    func total(_ count: Int, at date: Date = Date()) -> Int64 {
+        recent(count, at: date).reduce(0) { Self.sum($0, $1.1?.written ?? 0) }
+    }
+
+    func average(_ count: Int, at date: Date = Date()) -> Double? {
+        let today = Self.key(date)
+        let complete = recent(count + 1, at: date).filter { $0.0 != today }.compactMap { $0.1 }.filter { !$0.partial }
+        guard !complete.isEmpty else { return nil }
+        return complete.reduce(0.0) { $0 + Double($1.written) } / Double(complete.count)
+    }
+}
+
+internal final class EnduranceMonitor {
+    static let shared = EnduranceMonitor()
+    static let budgetKey = "Disk_enduranceBudgetGB"
+    static var budgetGB: Int {
+        max(1, Store.shared.int(key: budgetKey, defaultValue: 100))
+    }
+    static func gb(_ bytes: Int64) -> String {
+        String(format: "%.1f GB", Double(bytes) / 1_000_000_000)
+    }
+
+    private let lock = NSLock()
+    private let url: URL?
+    private var ledger: EnduranceLedger
+    private var savedAt: Date?
+    private var storageFailed = false
+    private var current = false
+
+    private init() {
+        let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+        url = support?.appendingPathComponent("Stats", isDirectory: true).appendingPathComponent("ssd-endurance-v1.json")
+        if let url, let data = try? Data(contentsOf: url), let value = try? JSONDecoder().decode(EnduranceLedger.self, from: data) {
+            ledger = value
+            savedAt = value.last?.date
+        } else {
+            ledger = EnduranceLedger()
+        }
+    }
+
+    func update(_ disks: Disks) {
+        lock.lock()
+        defer { lock.unlock() }
+        let now = Date()
+        // SMART counters belong to the physical drive, not an APFS volume. Use the startup volume once.
+        guard let root = disks.first(where: { $0.root && !$0.removable }),
+              let smart = root.smart, smart.availableSpare != nil else {
+            current = false
+            return
+        }
+        let identity = (disk_s.startupVolumeGroupID ?? root.uuid) + "|" + root.model
+        let previous = ledger.last?.date
+        let changedDrive = ledger.identity != identity
+        current = ledger.observe(identity: identity, read: smart.totalRead, written: smart.totalWritten, at: now)
+        guard current else { return }
+        let crossedDay = previous.map { EnduranceLedger.key($0) != EnduranceLedger.key(now) } ?? true
+        guard changedDrive || crossedDay || savedAt == nil || now.timeIntervalSince(savedAt ?? now) >= 300 else { return }
+        guard let url else { storageFailed = true; return }
+        do {
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true, attributes: nil)
+            try JSONEncoder().encode(ledger).write(to: url, options: .atomic)
+            savedAt = now
+            storageFailed = false
+        } catch {
+            storageFailed = true
+        }
+    }
+
+    func snapshot() -> (ledger: EnduranceLedger, current: Bool, storageFailed: Bool) {
+        lock.lock()
+        defer { lock.unlock() }
+        let enabled = Store.shared.bool(key: "\(ModuleType.disk.stringValue)_SMART", defaultValue: true)
+        let recent = ledger.last.map { Date().timeIntervalSince($0.date) < 600 } ?? false
+        return (ledger, enabled && current && recent, storageFailed)
     }
 }
