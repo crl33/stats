@@ -39,6 +39,7 @@ internal class Popup: PopupWrapper {
     private weak var chart: NetworkChartView?
     private let activityHistory = NetworkChartData(capacity: 180)
     
+    private weak var endurance: EndurancePanel?
     private weak var details: DetailsView?
     private var detailsState: Bool {
         get { Store.shared.bool(key: "\(self.title)_details", defaultValue: false) }
@@ -92,6 +93,7 @@ internal class Popup: PopupWrapper {
         self.addSection(self.initDashboard())
         self.addSection(self.initChart())
         self.addSection(self.initDetails())
+        self.addSection(self.initEndurance())
         self.addSection(self.initDisks())
         self.addSection(self.initProcesses())
         if let capacity = self.capacity { self.capacityCallback(capacity, mainDiskID: self.mainDiskID) }
@@ -217,6 +219,13 @@ internal class Popup: PopupWrapper {
         return view
     }
     
+    private func initEndurance() -> NSView {
+        let panel = EndurancePanel(width: self.frame.width)
+        self.endurance = panel
+        panel.refresh()
+        return panel
+    }
+
     private func initDisks() -> NSView {
         let view = NSStackView()
         view.orientation = .vertical
@@ -283,6 +292,7 @@ internal class Popup: PopupWrapper {
         self.freeField?.stringValue = mainDisk.map { DiskSize(min($0.free, $0.size)).getReadableMemory() } ?? "n/a"
         self.usedField?.stringValue = mainDisk.map { DiskSize(max($0.size - $0.free, 0)).getReadableMemory() } ?? "n/a"
         self.updateDashboardActivity()
+        self.endurance?.refresh()
         
         let drives = value.array.filter { $0.uuid != mainDiskID && $0.popupState }
         disks.isHidden = drives.isEmpty
@@ -371,6 +381,7 @@ internal class Popup: PopupWrapper {
     }
     
     internal func smartCallback(_ value: Disks) {
+        self.endurance?.refresh()
         self.smartValues.removeAll(keepingCapacity: true)
         value.forEach { self.smartValues[$0.uuid] = $0.smart }
         if let id = self.mainDiskID {
@@ -1082,5 +1093,123 @@ internal class DetailsView: NSStackView {
     public func appear() {
         self.statsCache.replay(render: self.renderStats)
         self.smartCache.replay(render: self.renderSmart)
+    }
+}
+
+
+// A native, read-only dashboard; does not add a new hardware polling timer.
+private final class EndurancePanel: NSView {
+    private let summary = NSTextField(labelWithString: "")
+    private let budget = NSTextField(labelWithString: "")
+    private let rolling = NSTextField(labelWithString: "")
+    private let average = NSTextField(labelWithString: "")
+    private let status = NSTextField(labelWithString: "")
+    private let progress = NSProgressIndicator()
+    private let history = EnduranceBars()
+
+    init(width: CGFloat) {
+        let h: CGFloat = 175 + Constants.Popup.separatorHeight
+        super.init(frame: NSRect(x: 0, y: 0, width: width, height: h))
+        heightAnchor.constraint(equalToConstant: h).isActive = true
+        let heading = NSTextField(labelWithString: "Startup SSD endurance")
+        heading.font = .systemFont(ofSize: 11, weight: .semibold)
+        heading.frame = NSRect(x: 10, y: 175, width: width - 20, height: Constants.Popup.separatorHeight)
+        heading.autoresizingMask = [.width]
+        addSubview(heading)
+        let margin: CGFloat = 10
+        for (field, y) in [(summary, 151.0), (budget, 131.0), (rolling, 98.0), (average, 79.0), (status, 3.0)] {
+            field.frame = NSRect(x: margin, y: CGFloat(y), width: width - margin * 2, height: 18)
+            field.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
+            field.lineBreakMode = .byTruncatingTail
+            field.autoresizingMask = [.width]
+            addSubview(field)
+        }
+        status.textColor = .secondaryLabelColor
+        status.font = .systemFont(ofSize: 9)
+        progress.frame = NSRect(x: margin, y: 114, width: width - margin * 2, height: 10)
+        progress.style = .bar
+        progress.isIndeterminate = false
+        progress.minValue = 0
+        progress.maxValue = 100
+        progress.autoresizingMask = [.width]
+        addSubview(progress)
+        history.frame = NSRect(x: margin, y: 24, width: width - margin * 2, height: 53)
+        history.autoresizingMask = [.width]
+        addSubview(history)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func refresh() {
+        let state = EnduranceMonitor.shared.snapshot()
+        let ledger = state.ledger
+        let target = EnduranceMonitor.budgetGB
+        let day = ledger.today()
+        if let day {
+            let pct = Double(day.written) / (Double(target) * 1_000_000_000) * 100
+            summary.stringValue = "Today  ↓ \(EnduranceMonitor.gb(day.read))  ↑ \(EnduranceMonitor.gb(day.written))"
+            budget.stringValue = String(format: "Budget  %.0f%% of %d GB", pct, target)
+            budget.textColor = pct >= 100 ? .systemRed : pct >= 75 ? .systemOrange : .labelColor
+            progress.doubleValue = min(100, pct)
+        } else {
+            summary.stringValue = "Waiting for startup NVMe SMART counters"
+            budget.stringValue = "Budget  \(target) GB / day"
+            budget.textColor = .labelColor
+            progress.doubleValue = 0
+        }
+        rolling.stringValue = "7d ↑ \(EnduranceMonitor.gb(ledger.total(7)))  ·  30d ↑ \(EnduranceMonitor.gb(ledger.total(30)))"
+        if let mean = ledger.average(30) {
+            average.stringValue = String(format: "30d avg %.1f GB/day · %.1f TB/year", mean / 1e9, mean * 365 / 1e12)
+        } else {
+            average.stringValue = "30d average: awaiting complete days"
+        }
+        history.days = ledger.recent(7)
+        history.budget = Double(target) * 1e9
+        history.needsDisplay = true
+        if state.storageFailed {
+            status.stringValue = "History could not be saved"
+        } else if !state.current {
+            status.stringValue = "SMART unavailable or stale • historical data only"
+        } else if day?.partial == true {
+            status.stringValue = "Partial day • observed totals, not NAND writes"
+        } else {
+            status.stringValue = "Host writes • midnight split estimated"
+        }
+        status.toolTip = "Unassigned across long gaps: ↓ \(EnduranceMonitor.gb(ledger.unassigned.read)), ↑ \(EnduranceMonitor.gb(ledger.unassigned.written)). Missing days are not assumed to be zero. Annual projection uses complete observed days, not an SSD lifespan guarantee."
+        rolling.toolTip = "Known writes within the last 7/30 calendar days; partial days and missing coverage can understate totals."
+    }
+}
+
+private final class EnduranceBars: NSView {
+    var days: [(String, EnduranceDay?)] = []
+    var budget: Double = 100e9
+
+    override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        guard !days.isEmpty else { return }
+        let maximum = max(1, max(budget, days.compactMap { $0.1 }.map { Double($0.written) }.max() ?? 0))
+        let slot = bounds.width / CGFloat(days.count)
+        let plotHeight = max(1, bounds.height - 15)
+        let y = CGFloat(budget / maximum) * plotHeight + 14
+        NSColor.systemOrange.withAlphaComponent(0.65).setStroke()
+        let threshold = NSBezierPath()
+        threshold.move(to: NSPoint(x: 0, y: y))
+        threshold.line(to: NSPoint(x: bounds.width, y: y))
+        threshold.lineWidth = 1
+        threshold.stroke()
+        for (i, entry) in days.enumerated() {
+            let x = CGFloat(i) * slot
+            if let day = entry.1 {
+                let fraction = Double(day.written) / maximum
+                let bar = NSRect(x: x + slot * 0.22, y: 14, width: slot * 0.56, height: max(1, CGFloat(fraction) * plotHeight))
+                let color: NSColor = Double(day.written) >= budget ? .systemRed : .systemBlue
+                color.withAlphaComponent(day.partial ? 0.45 : 0.85).setFill()
+                NSBezierPath(roundedRect: bar, xRadius: 2, yRadius: 2).fill()
+            }
+            let label = entry.1 == nil ? "–" : String(entry.0.suffix(5))
+            let attrs: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 9), .foregroundColor: NSColor.secondaryLabelColor]
+            let size = (label as NSString).size(withAttributes: attrs)
+            (label as NSString).draw(at: NSPoint(x: x + (slot - size.width) / 2, y: 0), withAttributes: attrs)
+        }
     }
 }
