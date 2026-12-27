@@ -141,4 +141,31 @@ final class EnduranceTests: XCTestCase {
         XCTAssertTrue(restored.observe(identity: "a", read: 200, written: 300, at: date(1, 14), calendar: calendar))
         XCTAssertEqual(restored.days["2026-01-01"]?.written, 200)
     }
+
+    func testRollingAverageUsesCompletePreviousDaysOnly() {
+        let today = Date()
+        let calendar = Calendar.current
+        func key(_ offset: Int) -> String {
+            EnduranceLedger.key(calendar.date(byAdding: .day, value: offset, to: today)!, calendar: calendar)
+        }
+        var ledger = EnduranceLedger()
+        ledger.days[key(0)] = EnduranceDay(read: 100, written: 1000)
+        ledger.days[key(-1)] = EnduranceDay(read: 100, written: 40)
+        ledger.days[key(-2)] = EnduranceDay(read: 100, written: 60)
+        ledger.days[key(-3)] = EnduranceDay(read: 100, written: 900, partial: true)
+        XCTAssertEqual(ledger.average(30, at: today), 50)
+        XCTAssertEqual(ledger.total(7, at: today), 2000)
+        XCTAssertNil(ledger.average(30, at: calendar.date(byAdding: .day, value: -31, to: today)!))
+    }
+
+    func testRealisticLifetimeCountersAndClockRegression() {
+        var ledger = EnduranceLedger()
+        let oldRead: Int64 = 500_000_000_000_000
+        let oldWritten: Int64 = 200_000_000_000_000
+        XCTAssertTrue(ledger.observe(identity: "startup", read: oldRead, written: oldWritten, at: date(1), calendar: calendar))
+        XCTAssertFalse(ledger.observe(identity: "startup", read: oldRead, written: oldWritten, at: date(1, 11), calendar: calendar))
+        XCTAssertTrue(ledger.observe(identity: "startup", read: oldRead + 1_000_000_000, written: oldWritten + 2_000_000_000, at: date(1, 13), calendar: calendar))
+        XCTAssertEqual(ledger.days["2026-01-01"]?.read, 1_000_000_000)
+        XCTAssertEqual(ledger.days["2026-01-01"]?.written, 2_000_000_000)
+    }
 }

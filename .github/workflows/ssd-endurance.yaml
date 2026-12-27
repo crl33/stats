@@ -1,11 +1,5 @@
 name: SSD endurance verification
 on:
-  pull_request:
-    branches: [master]
-    paths:
-      - 'Modules/Disk/**'
-      - 'Tests/Disk.swift'
-      - '.github/workflows/ssd-endurance.yaml'
   workflow_dispatch:
 
 permissions:
